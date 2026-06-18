@@ -1,0 +1,99 @@
+version: '3.8'
+
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.10.2
+  environment:
+    - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+    - AIRFLOW__CORE__FERNET_KEY=FB1o_oR2y2g9bAdZ6H939Az_vV9B1751as79AA8741A=
+    - AIRFLOW__CORE__LOAD_EXAMPLES=False
+    - AIRFLOW__CORE__LOGGING_LEVEL=INFO
+    - _PIP_ADDITIONAL_REQUIREMENTS=pandas openpyxl sqlalchemy psycopg2-binary
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  # --- БАЗА ДАННЫХ И ХРАНИЛИЩЕ ДАННЫХ (DWH) ---
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres_dwh
+    environment:
+      - POSTGRES_USER=airflow
+      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_DB=airflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  # --- КОМПОНЕНТЫ APACHE AIRFLOW ---
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow_init
+    command: version
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+      - AIRFLOW__CORE__FERNET_KEY=FB1o_oR2y2g9bAdZ6H939Az_vV9B1751as79AA8741A=
+      - AIRFLOW__CORE__LOAD_EXAMPLES=False
+      - AIRFLOW__CORE__LOGGING_LEVEL=INFO
+      - _PIP_ADDITIONAL_REQUIREMENTS=pandas openpyxl sqlalchemy psycopg2-binary
+      - _AIRFLOW_DB_UPGRADE=true
+      - _AIRFLOW_WWW_USER_CREATE=true
+      - _AIRFLOW_WWW_USER_USERNAME=airflow
+      - _AIRFLOW_WWW_USER_PASSWORD=airflow
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080"
+    restart: always
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: airflow_scheduler
+    command: scheduler
+    restart: always
+
+  # --- КОМПОНЕНТЫ APACHE SUPERSET ---
+  superset-redis:
+    image: redis:7-alpine
+    container_name: superset_redis
+    restart: always
+
+  superset:
+    image: apache/superset:3.1.0
+    container_name: superset_app
+    restart: always
+    ports:
+      - "8088:8088"
+    environment:
+      - SUPERSET_SECRET_KEY=FB1o_oR2y2g9bAdZ6H939Az_vV9B1751as79AA8741A=
+      - REDIS_HOST=superset-redis
+      - REDIS_PORT=6379
+      - SQLALCHEMY_DATABASE_URI=postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+    volumes:
+      - ./superset_init.sh:/app/superset_init.sh
+    entrypoint: /app/superset_init.sh
+    depends_on:
+      postgres:
+        condition: service_healthy
+      superset-redis:
+        condition: service_started
+
+volumes:
+  postgres_data:
